@@ -1,0 +1,164 @@
+{{ define "content" }}
+
+<!-- Progress bar -->
+<div id="scanProgress" class="mb-4 hidden">
+  <div class="flex items-center justify-between mb-1">
+    <div class="text-sm font-medium">Scanning… <span id="scanStage" class="text-zinc-500 font-normal"></span></div>
+    <div id="scanPct" class="text-sm text-zinc-600">0%</div>
+  </div>
+  <div class="w-full bg-zinc-200 rounded-full h-2 overflow-hidden">
+    <div id="scanBar" class="bg-zinc-900 h-2 rounded-full" style="width:0%"></div>
+  </div>
+  <div id="scanMeta" class="mt-2 text-xs text-zinc-600 font-mono"></div>
+</div>
+
+<div class="grid md:grid-cols-3 gap-4 mb-6">
+  <!-- Settings -->
+  <div class="md:col-span-2 p-4 rounded-xl bg-white shadow-sm border">
+    <h2 class="font-semibold mb-3">Settings</h2>
+    <form method="POST" action="/config" class="grid sm:grid-cols-2 gap-3">
+      <div>
+        <label class="text-sm text-zinc-600">Target Domain</label>
+        <input name="target_domain" value="{{ .cfg.TargetDomain }}" placeholder="domain.com" required
+               class="mt-1 w-full px-3 py-2 rounded-lg border bg-white">
+      </div>
+
+      <div>
+        <label class="text-sm text-zinc-600">Scan Cron</label>
+        <input name="scan_cron" value="{{ .cfg.CronSpec }}" placeholder="@every 30m"
+               class="mt-1 w-full px-3 py-2 rounded-lg border bg-white">
+      </div>
+
+      <div class="flex items-center gap-2">
+        <input id="fip" type="checkbox" name="filter_by_ip" {{ if .cfg.FilterByIP }}checked{{ end }}
+               class="w-4 h-4">
+        <label for="fip" class="text-sm">Filter by apex IP (auto)</label>
+      </div>
+
+      <div>
+        <label class="text-sm text-zinc-600">Auto-detected IPs</label>
+        <div class="mt-1">
+          {{ if .ips }}
+            {{ range $i, $v := .ips }}
+              <span class="inline-block px-2 py-0.5 rounded bg-zinc-100 border text-xs mr-1 font-mono">{{$v}}</span>
+            {{ end }}
+          {{ else }}
+            <span class="text-zinc-400 text-sm">– no IP yet (click Scan Now) –</span>
+          {{ end }}
+        </div>
+      </div>
+
+      <div class="sm:col-span-2">
+        <label class="text-sm text-zinc-600">Extra Hosts (comma)</label>
+        <input name="extra_hosts" value="{{ join .cfg.ExtraHosts "," }}"
+               class="mt-1 w-full px-3 py-2 rounded-lg border bg-white" placeholder="blog.example.com,mail.example.com">
+      </div>
+
+      <div class="sm:col-span-2">
+        <label class="text-sm text-zinc-600">Wordlist file (container path)</label>
+        <input name="wordlist_file" value="{{ .cfg.WordlistFile }}"
+               class="mt-1 w-full px-3 py-2 rounded-lg border bg-white" placeholder="/wordlists/big.txt">
+      </div>
+
+      <div class="sm:col-span-2">
+        <button class="px-4 py-2 rounded-lg bg-zinc-900 text-white">Save</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Summary -->
+  <div class="p-4 rounded-xl bg-white shadow-sm border">
+    <h2 class="font-semibold mb-3">Summary</h2>
+    <div class="space-y-2 text-sm">
+      <div><span class="text-zinc-500">Domain:</span> <b>{{ .cfg.TargetDomain }}</b></div>
+      <div><span class="text-zinc-500">FilterByIP:</span> <b>{{ .cfg.FilterByIP }}</b></div>
+      <div><span class="text-zinc-500">Wordlist:</span> <b>{{ .cfg.WordlistFile }}</b></div>
+    </div>
+  </div>
+</div>
+
+<!-- Topology -->
+<div class="rounded-xl bg-white shadow-sm border p-6">
+  <h2 class="font-semibold mb-6">Topology</h2>
+
+  <div class="relative">
+    <div class="mx-auto w-fit">
+      <div class="px-6 py-3 rounded-xl border bg-zinc-50 shadow-sm text-center font-medium">
+        {{ .cfg.TargetDomain }}
+      </div>
+    </div>
+    <div class="hidden md:block absolute left-0 right-0 top-16 mx-6 border-t-2 border-zinc-300"></div>
+    <div class="hidden md:block absolute left-1/2 -translate-x-1/2 top-14 h-6 w-0.5 bg-zinc-300"></div>
+  </div>
+
+  <div class="mt-16 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+    {{ if .items }}
+      {{ range .items }}
+      <div class="relative">
+        <div class="hidden md:block absolute -top-6 left-1/2 -translate-x-1/2 h-6 w-0.5 bg-zinc-300"></div>
+        <div class="px-4 py-3 rounded-xl border bg-white shadow-sm text-center">
+          <div class="text-sm font-medium">{{ .FQDN }}</div>
+          <div class="text-xs text-zinc-500 mt-1 font-mono">
+            {{ if .IPs }}{{ join .IPs ", " }}{{ else }}–{{ end }}
+          </div>
+        </div>
+      </div>
+      {{ end }}
+    {{ else }}
+      <div class="text-zinc-500">No hosts yet. Click <b>Scan Now</b> above.</div>
+    {{ end }}
+  </div>
+</div>
+
+<script>
+(function(){
+  // Elemen progress
+  const progressBox = document.getElementById('scanProgress');
+  const bar = document.getElementById('scanBar');
+  const pct = document.getElementById('scanPct');
+  const stageEl = document.getElementById('scanStage');
+  const meta = document.getElementById('scanMeta');
+
+  const stageLabel = (s) => {
+    switch(s){
+      case 'prepare': return 'prepare';
+      case 'resolve': return 'resolving DNS';
+      case 'done': return 'done';
+      case 'error': return 'error';
+      default: return s || '-';
+    }
+  };
+
+  let reloaded = false; // guard agar reload hanya sekali per scan
+  const es = new EventSource('/scan/stream');
+  es.addEventListener('progress', (ev) => {
+    try {
+      const p = JSON.parse(ev.data);
+      const total = p.total || 0;
+      const processed = p.processed || 0;
+      const percent = total ? Math.floor((processed / total) * 100) : (p.done ? 100 : 0);
+
+      progressBox.classList.remove('hidden');
+      bar.style.width = percent + '%';
+      pct.textContent = percent + '%';
+      stageEl.textContent = '(' + stageLabel(p.stage) + ')';
+      meta.textContent = `total=${total} processed=${processed} found=${p.found} matched=${p.matched}` + (p.current ? ` current=${p.current}` : '');
+
+      if (!p.done) {
+        if (window.setScanningState) window.setScanningState(true);
+      } else {
+        if (window.setScanningState) window.setScanningState(false);
+        if (!reloaded) {
+          reloaded = true;
+          setTimeout(() => { window.location.reload(); }, 800);
+        }
+      }
+      if (p.err) { console.error('scan error:', p.err); }
+    } catch(e) {
+      console.error('SSE parse error', e);
+    }
+  });
+})();
+</script>
+
+{{ end }}
